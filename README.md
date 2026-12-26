@@ -501,11 +501,34 @@ button.danger:hover {
 </main>
 
 <footer>АКАДЕМІЯ ГУНП · Електронний навчальний журнал</footer>
-
 <script type="module">
 "use strict";
 
+
+startApplication();
+</script>
+"use strict";
+
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+/* =========================================
+   1. ПІДКЛЮЧЕННЯ ДО SUPABASE
+========================================= */
+
+const SUPABASE_URL = "https://oatailgoztsctracyzgl.supabase.co";
+const SUPABASE_KEY = "sb_publishable_2fKSm8RCv3y5y9C5Hg9WSQ_nOSyxuup";
+
+const ADMIN_ID = "152a8136-0f3e-40d9-b732-930b780a60da";
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
 const STORAGE_KEY = "gunp_academy_journal_v5";
+const MIGRATION_MAP_KEY = "gunp_supabase_migration_map_v1";
+const MIGRATION_DONE_KEY = "gunp_supabase_migration_done_v1";
+
+/* =========================================
+   2. НАЛАШТУВАННЯ ЖУРНАЛУ
+========================================= */
 
 const MONTHS = [
   "Січень", "Лютий", "Березень", "Квітень",
@@ -514,21 +537,60 @@ const MONTHS = [
 ];
 
 const PHASES = {
-  phase1: { title: "Фаза 1 — Стройова підготовка", fields: ["oc", "kr"] },
-  phase2: { title: "Фаза 2 — Вогнева підготовка", fields: ["oc", "kr"] },
-  phase3: { title: "Фаза 3 — Дорожній кодекс", fields: ["oc", "kr"] },
-  exam: { title: "Іспит", fields: ["one", "two", "three"] }
+  phase1: {
+    title: "Фаза 1 — Стройова підготовка",
+    fields: ["oc", "kr"],
+    phaseNumber: 1
+  },
+  phase2: {
+    title: "Фаза 2 — Вогнева підготовка",
+    fields: ["oc", "kr"],
+    phaseNumber: 2
+  },
+  phase3: {
+    title: "Фаза 3 — Дорожній кодекс",
+    fields: ["oc", "kr"],
+    phaseNumber: 3
+  },
+  exam: {
+    title: "Іспит",
+    fields: ["one", "two", "three"]
+  }
 };
 
-let storageReadFailed = false;
-let data = loadData();
-let lastSavedData = JSON.stringify(data);
+let data = { students: [] };
+let subjects = [];
+let subjectIds = {};
 let currentJournal = "phase1";
 let editingStudentId = null;
+let isAdmin = false;
+let loading = true;
+
+/* =========================================
+   3. ДОПОМІЖНІ ФУНКЦІЇ
+========================================= */
+
+function showMessage(message) {
+  alert(message);
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[char]);
+}
+
+function validGrade(value) {
+  return ["1", "2", "3", "4", "5"].includes(String(value));
+}
 
 function blankStudent() {
   return {
-    id: String(Date.now()) + Math.random().toString(16).slice(2),
+    id: "",
     firstName: "",
     lastName: "",
     entry: { day: "", month: "", year: "" },
@@ -542,130 +604,65 @@ function blankStudent() {
   };
 }
 
-function loadData() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) return { students: [] };
-    const parsed = JSON.parse(saved);
-    const usedIds = new Set();
-    const savedStudents = Array.isArray(parsed?.students) ? parsed.students : [];
-    return {
-      students: savedStudents.map(student => normalizeStudent(student, usedIds))
-    };
-  } catch (error) {
-    storageReadFailed = true;
-    console.error("Помилка читання журналу:", error);
-    return { students: [] };
-  }
-}
-
-function normalizeStudent(student, usedIds) {
-  const base = blankStudent();
-  const result = { ...base, ...student };
-  let id = typeof student?.id === "string" && student.id.trim().length <= 100
-    ? student.id.trim()
-    : "";
-  if (!id || usedIds.has(id)) {
-    const generatedId = base.id;
-    let suffix = 0;
-    id = generatedId;
-    while (usedIds.has(id)) id = generatedId + "-" + (++suffix);
-  }
-  usedIds.add(id);
-  result.id = id;
-  result.entry = { ...base.entry, ...(student.entry || {}) };
-  result.exit = { ...base.exit, ...(student.exit || {}) };
-  result.grades = {};
-
-  const allowedGrades = new Set(["1", "2", "3", "4", "5"]);
-  for (const [group, config] of Object.entries(PHASES)) {
-    const savedGrades = student.grades?.[group] || {};
-    result.grades[group] = {};
-    for (const field of config.fields) {
-      const value = String(savedGrades[field] ?? "");
-      result.grades[group][field] = allowedGrades.has(value) ? value : "";
-    }
-  }
-  return result;
-}
-
-function save() {
-  if (storageReadFailed) {
-    alert("Не вдалося прочитати збережений журнал. Зміни не записані, щоб не втратити наявні дані.");
-    return false;
+function dateToISO(date) {
+  if (!date || !date.day || !date.month || !date.year) {
+    return null;
   }
 
-  try {
-    const serialized = JSON.stringify(data);
-    localStorage.setItem(STORAGE_KEY, serialized);
-    lastSavedData = serialized;
-    renderAll();
-    return true;
-  } catch (error) {
-    console.error("Помилка збереження журналу:", error);
-    data = JSON.parse(lastSavedData);
-    renderAll();
-    alert("Не вдалося зберегти журнал у цьому браузері. Перевірте вільне місце та спробуйте ще раз.");
-    return false;
+  return [
+    String(date.year).padStart(4, "0"),
+    String(date.month).padStart(2, "0"),
+    String(date.day).padStart(2, "0")
+  ].join("-");
+}
+
+function isoToDate(value) {
+  if (!value) return { day: "", month: "", year: "" };
+
+  const parts = String(value).split("-");
+
+  if (parts.length !== 3) {
+    return { day: "", month: "", year: "" };
   }
+
+  return {
+    year: parts[0],
+    month: String(Number(parts[1])),
+    day: String(Number(parts[2]))
+  };
 }
 
-function playTabBubbles(page, trigger) {
-  if (!trigger || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+function formatDate(date) {
+  if (!date || !date.day || !date.month || !date.year) {
+    return "—";
+  }
 
-  const pageRect = page.getBoundingClientRect();
-  const triggerRect = trigger.getBoundingClientRect();
-  const x = triggerRect.left + triggerRect.width / 2 - pageRect.left;
-  const y = triggerRect.top + triggerRect.height / 2 - pageRect.top;
-  const farthestX = Math.max(Math.abs(x), Math.abs(pageRect.width - x));
-  const farthestY = Math.max(Math.abs(y), Math.abs(pageRect.height - y));
-  const radius = Math.ceil(Math.hypot(farthestX, farthestY) + 24);
-
-  page.style.setProperty("--bubble-x", x + "px");
-  page.style.setProperty("--bubble-y", y + "px");
-  page.style.setProperty("--bubble-radius", radius + "px");
-  page.classList.add("bubble-opening");
-  window.setTimeout(() => {
-    page.classList.remove("bubble-opening");
-    page.style.removeProperty("--bubble-x");
-    page.style.removeProperty("--bubble-y");
-    page.style.removeProperty("--bubble-radius");
-  }, 760);
+  return String(date.day).padStart(2, "0") + "." +
+    String(date.month).padStart(2, "0") + "." +
+    date.year;
 }
 
-function showPage(pageId, trigger) {
-  const targetPage = document.getElementById(pageId);
-  if (!targetPage) return;
-  const changedPage = !targetPage.classList.contains("active");
+function validDate(date) {
+  if (!date.day && !date.month && !date.year) return true;
 
-  document.querySelectorAll(".page").forEach(page => {
-    page.classList.toggle("active", page === targetPage);
-  });
+  if (!date.day || !date.month || !date.year) return false;
 
-  document.querySelectorAll("#navigation button").forEach(button => {
-    button.classList.toggle("active", button.dataset.page === pageId);
-  });
+  const day = Number(date.day);
+  const month = Number(date.month);
+  const year = Number(date.year);
 
-  renderAll();
-  if (changedPage) playTabBubbles(targetPage, trigger);
-}
+  if (
+    !Number.isInteger(day) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(year) ||
+    year < 1900 ||
+    year > 2200
+  ) return false;
 
-function setupDates() {
-  ["entryDay", "exitDay"].forEach(id => {
-    const select = document.getElementById(id);
-    select.innerHTML = '<option value="">День</option>';
-    for (let day = 1; day <= 31; day++) {
-      select.add(new Option(String(day), String(day)));
-    }
-  });
+  const daysInMonth = new Date(year, month, 0).getDate();
 
-  ["entryMonth", "exitMonth"].forEach(id => {
-    const select = document.getElementById(id);
-    select.innerHTML = '<option value="">Місяць</option>';
-    MONTHS.forEach((month, index) => {
-      select.add(new Option(month, String(index + 1)));
-    });
-  });
+  return day >= 1 && day <= daysInMonth &&
+    month >= 1 && month <= 12;
 }
 
 function getDate(prefix) {
@@ -682,109 +679,9 @@ function setDate(prefix, date) {
   document.getElementById(prefix + "Year").value = date?.year || "";
 }
 
-function formatDate(date) {
-  if (!date || !date.day || !date.month || !date.year) return "—";
-  return String(date.day).padStart(2, "0") + "." +
-    String(date.month).padStart(2, "0") + "." + date.year;
-}
-
-function validDate(date) {
-  if (!date.day && !date.month && !date.year) return true;
-  if (!date.day || !date.month || !date.year) return false;
-
-  const day = Number(date.day);
-  const month = Number(date.month);
-  const year = Number(date.year);
-
-  if (!Number.isInteger(day) || !Number.isInteger(month) ||
-      !Number.isInteger(year) || year < 1900 || year > 2200) return false;
-
-  const daysInMonth = new Date(year, month, 0).getDate();
-  return day >= 1 && day <= daysInMonth && month >= 1 && month <= 12;
-}
-
-function addStudent(event) {
-  event.preventDefault();
-
-  const firstName = document.getElementById("firstName").value.trim();
-  const lastName = document.getElementById("lastName").value.trim();
-  const entry = getDate("entry");
-  const exit = getDate("exit");
-
-  if (!firstName || !lastName) {
-    alert("Введіть ім'я та прізвище учня.");
-    return;
-  }
-
-  if (!validDate(entry) || !validDate(exit)) {
-    alert("Перевірте правильність дат. Можливо, такого дня в цьому місяці немає.");
-    return;
-  }
-
-  if (entry.day && exit.day) {
-    const entryTime = new Date(Number(entry.year), Number(entry.month) - 1, Number(entry.day)).getTime();
-    const exitTime = new Date(Number(exit.year), Number(exit.month) - 1, Number(exit.day)).getTime();
-    if (exitTime < entryTime) {
-      alert("Дата закінчення не може бути раніше за дату вступу.");
-      return;
-    }
-  }
-
-  if (editingStudentId) {
-    const student = data.students.find(s => s.id === editingStudentId);
-    if (student) {
-      student.firstName = firstName;
-      student.lastName = lastName;
-      student.entry = entry;
-      student.exit = exit;
-    }
-  } else {
-    const student = blankStudent();
-    student.firstName = firstName;
-    student.lastName = lastName;
-    student.entry = entry;
-    student.exit = exit;
-    data.students.push(student);
-  }
-
-  if (!save()) return;
-  resetStudentForm();
-}
-
-function resetStudentForm() {
-  editingStudentId = null;
-  document.getElementById("studentForm").reset();
-  document.getElementById("studentFormTitle").textContent = "Додати учня";
-  document.getElementById("saveStudentButton").textContent = "Додати учня";
-  document.getElementById("cancelEdit").hidden = true;
-}
-
-function editStudent(id) {
-  const student = data.students.find(s => s.id === id);
-  if (!student) return;
-
-  editingStudentId = id;
-  document.getElementById("firstName").value = student.firstName;
-  document.getElementById("lastName").value = student.lastName;
-  setDate("entry", student.entry);
-  setDate("exit", student.exit);
-
-  document.getElementById("studentFormTitle").textContent = "Редагувати учня";
-  document.getElementById("saveStudentButton").textContent = "Зберегти зміни";
-  document.getElementById("cancelEdit").hidden = false;
-  document.getElementById("studentForm").scrollIntoView({ behavior: "smooth" });
-}
-
-function deleteStudent(id) {
-  const student = data.students.find(s => s.id === id);
-  if (!student) return;
-
-  if (!confirm("Видалити учня " + student.firstName + " " + student.lastName + "?")) return;
-
-  data.students = data.students.filter(s => s.id !== id);
-  if (editingStudentId === id) resetStudentForm();
-  save();
-}
+/* =========================================
+   4. РОБОТА З ОЦІНКАМИ
+========================================= */
 
 function mean(values) {
   const numbers = values
@@ -793,7 +690,9 @@ function mean(values) {
     .filter(value => Number.isFinite(value) && value >= 1 && value <= 5);
 
   if (!numbers.length) return null;
-  return numbers.reduce((sum, value) => sum + value, 0) / numbers.length;
+
+  return numbers.reduce((sum, value) => sum + value, 0) /
+    numbers.length;
 }
 
 function rounded(value) {
@@ -802,7 +701,9 @@ function rounded(value) {
 
 function resultText(value) {
   if (value === null) return "—";
-  return value.toFixed(2).replace(".", ",") + " (" + rounded(value) + ")";
+
+  return value.toFixed(2).replace(".", ",") +
+    " (" + rounded(value) + ")";
 }
 
 function phaseMean(student, phase) {
@@ -823,10 +724,632 @@ function finalMean(student) {
 }
 
 function gradeClass(value) {
-  const allowedGrades = ["1", "2", "3", "4", "5"];
-  const safeValue = String(value ?? "");
-  return allowedGrades.includes(safeValue) ? "grade-" + safeValue : "grade-empty";
+  return validGrade(value)
+    ? "grade-" + value
+    : "grade-empty";
 }
+
+/* =========================================
+   5. ПІДКЛЮЧЕННЯ ПРЕДМЕТІВ
+========================================= */
+
+async function loadSubjects() {
+  const { data: rows, error } = await supabase
+    .from("subjects")
+    .select("*");
+
+  if (error) throw error;
+
+  subjects = rows || [];
+
+  subjectIds = {};
+
+  for (const [group, config] of Object.entries(PHASES)) {
+    let subject;
+
+    if (group === "exam") {
+      subject = subjects.find(item =>
+        item.subject_type === "exam"
+      );
+    } else {
+      subject = subjects.find(item =>
+        item.subject_type === "phase" &&
+        Number(item.phase_number) === config.phaseNumber
+      );
+    }
+
+    if (!subject) {
+      throw new Error("Не знайдено предмет: " + config.title);
+    }
+
+    subjectIds[group] = subject.id;
+  }
+}
+
+/* =========================================
+   6. ЗАВАНТАЖЕННЯ ЖУРНАЛУ
+========================================= */
+
+async function loadJournal() {
+  const [studentsResult, gradesResult] = await Promise.all([
+    supabase.from("students").select("*").order("created_at"),
+    supabase.from("grades").select("*")
+  ]);
+
+  if (studentsResult.error) throw studentsResult.error;
+  if (gradesResult.error) throw gradesResult.error;
+
+  const students = studentsResult.data || [];
+  const grades = gradesResult.data || [];
+
+  data.students = students.map(row => {
+    const student = blankStudent();
+
+    student.id = row.id;
+    student.firstName = row.first_name;
+    student.lastName = row.last_name;
+    student.entry = isoToDate(row.admission_date);
+    student.exit = isoToDate(row.graduation_date);
+
+    return student;
+  });
+
+  for (const grade of grades) {
+    const student = data.students.find(item =>
+      item.id === grade.student_id
+    );
+
+    if (!student) continue;
+
+    let group = Object.keys(subjectIds).find(key =>
+      subjectIds[key] === grade.subject_id
+    );
+
+    if (!group) continue;
+
+    let field;
+
+    if (group === "exam") {
+      if (grade.assessment_type !== "exam") continue;
+
+      field = {
+        1: "one",
+        2: "two",
+        3: "three"
+      }[Number(grade.assessment_number)];
+    } else {
+      field = grade.assessment_type;
+    }
+
+    if (
+      !field ||
+      !PHASES[group].fields.includes(field) ||
+      !validGrade(grade.grade)
+    ) continue;
+
+    student.grades[group][field] = String(grade.grade);
+  }
+
+  renderAll();
+}
+
+/* =========================================
+   7. АДМІНІСТРАТОР
+========================================= */
+
+function createAdminInterface() {
+  if (document.getElementById("gunpAdminButton")) return;
+
+  const header = document.querySelector("header");
+
+  if (!header) return;
+
+  const panel = document.createElement("div");
+
+  panel.id = "gunpAdminPanel";
+  panel.style.cssText = `
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    flex-wrap:wrap;
+    gap:10px;
+    padding:12px;
+  `;
+
+  panel.innerHTML = `
+    <span id="gunpAdminStatus"
+      style="font-size:13px;color:inherit">
+      Режим перегляду
+    </span>
+
+    <button id="gunpAdminButton" type="button">
+      Вхід адміністратора
+    </button>
+  `;
+
+  header.appendChild(panel);
+
+  document.getElementById("gunpAdminButton")
+    .addEventListener("click", () => {
+      if (isAdmin) {
+        logoutAdmin();
+      } else {
+        openLogin();
+      }
+    });
+
+  createLoginWindow();
+}
+
+function createLoginWindow() {
+  if (document.getElementById("gunpLoginWindow")) return;
+
+  const overlay = document.createElement("div");
+
+  overlay.id = "gunpLoginWindow";
+
+  overlay.style.cssText = `
+    display:none;
+    position:fixed;
+    inset:0;
+    z-index:99999;
+    background:rgba(0,0,0,.65);
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+  `;
+
+  overlay.innerHTML = `
+    <div style="
+      background:white;
+      color:#173b70;
+      width:100%;
+      max-width:380px;
+      padding:25px;
+      border-radius:16px;
+      box-shadow:0 10px 40px rgba(0,0,0,.25);
+    ">
+      <h2 style="margin-top:0">Вхід адміністратора</h2>
+
+      <form id="gunpLoginForm">
+        <label for="gunpEmail">Електронна пошта</label>
+
+        <input id="gunpEmail"
+          type="email"
+          required
+          autocomplete="username"
+          style="width:100%;box-sizing:border-box;padding:12px;margin:8px 0 16px">
+
+        <label for="gunpPassword">Пароль</label>
+
+        <input id="gunpPassword"
+          type="password"
+          required
+          autocomplete="current-password"
+          style="width:100%;box-sizing:border-box;padding:12px;margin:8px 0 20px">
+
+        <button type="submit" style="width:100%">
+          Увійти
+        </button>
+
+        <button type="button" id="gunpLoginCancel"
+          style="width:100%;margin-top:10px">
+          Скасувати
+        </button>
+      </form>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  document.getElementById("gunpLoginCancel")
+    .addEventListener("click", closeLogin);
+
+  document.getElementById("gunpLoginForm")
+    .addEventListener("submit", loginAdmin);
+}
+
+function openLogin() {
+  document.getElementById("gunpLoginWindow").style.display = "flex";
+}
+
+function closeLogin() {
+  document.getElementById("gunpLoginWindow").style.display = "none";
+  document.getElementById("gunpLoginForm").reset();
+}
+
+function updateAdminInterface() {
+  const button = document.getElementById("gunpAdminButton");
+  const status = document.getElementById("gunpAdminStatus");
+  const form = document.getElementById("studentForm");
+
+  if (button) {
+    button.textContent = isAdmin
+      ? "Вийти з адміністратора"
+      : "Вхід адміністратора";
+  }
+
+  if (status) {
+    status.textContent = isAdmin
+      ? "Ви увійшли як адміністратор"
+      : "Режим перегляду";
+  }
+
+  if (form) {
+    form.hidden = !isAdmin;
+  }
+
+  renderAll();
+}
+
+async function loginAdmin(event) {
+  event.preventDefault();
+
+  const email = document.getElementById("gunpEmail").value.trim();
+  const password = document.getElementById("gunpPassword").value;
+
+  const submitButton = document.querySelector(
+    "#gunpLoginForm button[type='submit']"
+  );
+
+  submitButton.disabled = true;
+  submitButton.textContent = "Перевірка...";
+
+  try {
+    const { data: result, error } = await supabase.auth
+      .signInWithPassword({ email, password });
+
+    if (error) throw error;
+
+    if (result.user.id !== ADMIN_ID) {
+      await supabase.auth.signOut();
+
+      throw new Error(
+        "Цей обліковий запис не має прав адміністратора."
+      );
+    }
+
+    isAdmin = true;
+
+    closeLogin();
+
+    await loadJournal();
+
+    updateAdminInterface();
+
+    await migrateLegacyData();
+
+    showMessage("Ви успішно увійшли як адміністратор!");
+
+  } catch (error) {
+    showMessage("Помилка входу: " + error.message);
+  } finally {
+    submitButton.disabled = false;
+    submitButton.textContent = "Увійти";
+  }
+}
+
+async function logoutAdmin() {
+  const { error } = await supabase.auth.signOut();
+
+  if (error) {
+    showMessage("Не вдалося вийти: " + error.message);
+    return;
+  }
+
+  isAdmin = false;
+
+  resetStudentForm();
+  updateAdminInterface();
+
+  showMessage("Ви вийшли з облікового запису адміністратора.");
+}
+
+async function checkSession() {
+  const { data: result, error } = await supabase.auth.getSession();
+
+  if (error) throw error;
+
+  const user = result.session?.user;
+
+  if (user && user.id === ADMIN_ID) {
+    isAdmin = true;
+  } else {
+    isAdmin = false;
+
+    if (user) {
+      await supabase.auth.signOut();
+    }
+  }
+
+  updateAdminInterface();
+}
+
+/* =========================================
+   8. ПЕРЕНЕСЕННЯ СТАРОГО ЖУРНАЛУ
+========================================= */
+
+async function migrateLegacyData() {
+  if (!isAdmin) return;
+
+  if (localStorage.getItem(MIGRATION_DONE_KEY) === "yes") {
+    return;
+  }
+
+  const saved = localStorage.getItem(STORAGE_KEY);
+
+  if (!saved) return;
+
+  let legacy;
+
+  try {
+    legacy = JSON.parse(saved);
+  } catch {
+    showMessage("Старий журнал не вдалося прочитати.");
+    return;
+  }
+
+  if (!Array.isArray(legacy.students) || !legacy.students.length) {
+    return;
+  }
+
+  if (data.students.length) {
+    return;
+  }
+
+  const approved = confirm(
+    "У браузері знайдено старий журнал із " +
+    legacy.students.length +
+    " учнями.\n\nПеренести старих учнів та їхні оцінки в Supabase?"
+  );
+
+  if (!approved) return;
+
+  let mapping = {};
+
+  try {
+    mapping = JSON.parse(
+      localStorage.getItem(MIGRATION_MAP_KEY) || "{}"
+    );
+  } catch {
+    mapping = {};
+  }
+
+  try {
+    for (const oldStudent of legacy.students) {
+      let newId = mapping[oldStudent.id];
+
+      if (!newId) {
+        const { data: inserted, error } = await supabase
+          .from("students")
+          .insert({
+            first_name: oldStudent.firstName || "",
+            last_name: oldStudent.lastName || "",
+            admission_date: dateToISO(oldStudent.entry),
+            graduation_date: dateToISO(oldStudent.exit)
+          })
+          .select()
+          .single();
+
+        if (error) throw error;
+
+        newId = inserted.id;
+
+        mapping[oldStudent.id] = newId;
+
+        localStorage.setItem(
+          MIGRATION_MAP_KEY,
+          JSON.stringify(mapping)
+        );
+      }
+
+      for (const [group, config] of Object.entries(PHASES)) {
+        const subjectId = subjectIds[group];
+
+        for (const field of config.fields) {
+          const value = oldStudent.grades?.[group]?.[field];
+
+          if (!validGrade(value)) continue;
+
+          const assessmentType =
+            group === "exam" ? "exam" : field;
+
+          const assessmentNumber =
+            group === "exam"
+              ? { one: 1, two: 2, three: 3 }[field]
+              : 1;
+
+          const { error } = await supabase
+            .from("grades")
+            .upsert({
+              student_id: newId,
+              subject_id: subjectId,
+              assessment_type: assessmentType,
+              assessment_number: assessmentNumber,
+              grade: Number(value)
+            }, {
+              onConflict:
+                "student_id,subject_id,assessment_type,assessment_number"
+            });
+
+          if (error) throw error;
+        }
+      }
+    }
+
+    localStorage.setItem(MIGRATION_DONE_KEY, "yes");
+
+    await loadJournal();
+
+    showMessage(
+      "Перенесення завершено! Старий журнал залишився в резервній копії браузера."
+    );
+
+  } catch (error) {
+    showMessage(
+      "Помилка перенесення. Частина даних могла вже перенестися. " +
+      "Не видаляйте старий журнал. Деталі: " + error.message
+    );
+  }
+}
+
+/* =========================================
+   9. УЧНІ
+========================================= */
+
+async function addStudent(event) {
+  event.preventDefault();
+
+  if (!isAdmin) {
+    showMessage("Додавати учнів може лише адміністратор.");
+    return;
+  }
+
+  const firstName = document.getElementById("firstName").value.trim();
+  const lastName = document.getElementById("lastName").value.trim();
+
+  const entry = getDate("entry");
+  const exit = getDate("exit");
+
+  if (!firstName || !lastName) {
+    showMessage("Введіть ім'я та прізвище учня.");
+    return;
+  }
+
+  if (!validDate(entry) || !validDate(exit)) {
+    showMessage("Перевірте правильність дат.");
+    return;
+  }
+
+  if (entry.day && exit.day) {
+    const entryTime = new Date(
+      Number(entry.year),
+      Number(entry.month) - 1,
+      Number(entry.day)
+    ).getTime();
+
+    const exitTime = new Date(
+      Number(exit.year),
+      Number(exit.month) - 1,
+      Number(exit.day)
+    ).getTime();
+
+    if (exitTime < entryTime) {
+      showMessage("Дата випуску не може бути раніше дати вступу.");
+      return;
+    }
+  }
+
+  const record = {
+    first_name: firstName,
+    last_name: lastName,
+    admission_date: dateToISO(entry),
+    graduation_date: dateToISO(exit)
+  };
+
+  try {
+    if (editingStudentId) {
+      const { error } = await supabase
+        .from("students")
+        .update(record)
+        .eq("id", editingStudentId);
+
+      if (error) throw error;
+
+    } else {
+      const { error } = await supabase
+        .from("students")
+        .insert(record);
+
+      if (error) throw error;
+    }
+
+    await loadJournal();
+    resetStudentForm();
+
+  } catch (error) {
+    showMessage("Помилка збереження учня: " + error.message);
+  }
+}
+
+function resetStudentForm() {
+  editingStudentId = null;
+
+  const form = document.getElementById("studentForm");
+
+  if (form) form.reset();
+
+  document.getElementById("studentFormTitle").textContent =
+    "Додати учня";
+
+  document.getElementById("saveStudentButton").textContent =
+    "Додати учня";
+
+  document.getElementById("cancelEdit").hidden = true;
+}
+
+function editStudent(id) {
+  if (!isAdmin) return;
+
+  const student = data.students.find(item => item.id === id);
+
+  if (!student) return;
+
+  editingStudentId = id;
+
+  document.getElementById("firstName").value = student.firstName;
+  document.getElementById("lastName").value = student.lastName;
+
+  setDate("entry", student.entry);
+  setDate("exit", student.exit);
+
+  document.getElementById("studentFormTitle").textContent =
+    "Редагувати учня";
+
+  document.getElementById("saveStudentButton").textContent =
+    "Зберегти зміни";
+
+  document.getElementById("cancelEdit").hidden = false;
+
+  document.getElementById("studentForm").scrollIntoView({
+    behavior: "smooth"
+  });
+}
+
+async function deleteStudent(id) {
+  if (!isAdmin) return;
+
+  const student = data.students.find(item => item.id === id);
+
+  if (!student) return;
+
+  if (!confirm(
+    "Видалити учня " +
+    student.firstName + " " + student.lastName + "?"
+  )) return;
+
+  try {
+    const { error } = await supabase
+      .from("students")
+      .delete()
+      .eq("id", id);
+
+    if (error) throw error;
+
+    if (editingStudentId === id) {
+      resetStudentForm();
+    }
+
+    await loadJournal();
+
+  } catch (error) {
+    showMessage("Помилка видалення: " + error.message);
+  }
+}
+
+/* =========================================
+   10. ЗБЕРЕЖЕННЯ ОЦІНОК
+========================================= */
 
 function gradeSelect(studentId, group, field, value, student, studentNumber) {
   const fieldLabels = {
@@ -836,8 +1359,14 @@ function gradeSelect(studentId, group, field, value, student, studentNumber) {
     two: "оцінка 2",
     three: "оцінка 3"
   };
-  const studentName = (student.lastName + " " + student.firstName).trim();
-  const accessibleLabel = `Оцінка ${fieldLabels[field] || field}, учень ${studentNumber}: ${studentName}, ${PHASES[group].title}`;
+
+  const studentName =
+    (student.lastName + " " + student.firstName).trim();
+
+  const accessibleLabel =
+    `Оцінка ${fieldLabels[field]}, учень ${studentNumber}: ` +
+    `${studentName}, ${PHASES[group].title}`;
+
   const options = [
     '<option value="">—</option>',
     ...[1, 2, 3, 4, 5].map(number =>
@@ -851,35 +1380,96 @@ function gradeSelect(studentId, group, field, value, student, studentNumber) {
     ' data-student="' + escapeHTML(studentId) + '"' +
     ' data-group="' + group + '"' +
     ' data-field="' + field + '"' +
-    ' aria-label="' + escapeHTML(accessibleLabel) + '">' + options + '</select>';
+    ' aria-label="' + escapeHTML(accessibleLabel) + '"' +
+    (isAdmin ? "" : " disabled") +
+    '>' + options + '</select>';
 }
 
-function changeGrade(select) {
-  const student = data.students.find(s => s.id === select.dataset.student);
+async function changeGrade(select) {
+  if (!isAdmin) return;
+
+  const student = data.students.find(item =>
+    item.id === select.dataset.student
+  );
+
   if (!student) return;
 
   const group = select.dataset.group;
   const field = select.dataset.field;
   const value = select.value;
 
-  if (!PHASES[group] || !PHASES[group].fields.includes(field)) return;
-  if (value !== "" && !["1", "2", "3", "4", "5"].includes(value)) return;
-  student.grades[group][field] = value;
-  save();
+  if (
+    !PHASES[group] ||
+    !PHASES[group].fields.includes(field) ||
+    (value !== "" && !validGrade(value))
+  ) return;
+
+  const subjectId = subjectIds[group];
+
+  const assessmentType =
+    group === "exam" ? "exam" : field;
+
+  const assessmentNumber =
+    group === "exam"
+      ? { one: 1, two: 2, three: 3 }[field]
+      : 1;
+
+  select.disabled = true;
+
+  try {
+    if (value === "") {
+      const { error } = await supabase
+        .from("grades")
+        .delete()
+        .eq("student_id", student.id)
+        .eq("subject_id", subjectId)
+        .eq("assessment_type", assessmentType)
+        .eq("assessment_number", assessmentNumber);
+
+      if (error) throw error;
+
+    } else {
+      const { error } = await supabase
+        .from("grades")
+        .upsert({
+          student_id: student.id,
+          subject_id: subjectId,
+          assessment_type: assessmentType,
+          assessment_number: assessmentNumber,
+          grade: Number(value)
+        }, {
+          onConflict:
+            "student_id,subject_id,assessment_type,assessment_number"
+        });
+
+      if (error) throw error;
+    }
+
+    student.grades[group][field] = value;
+
+    renderAll();
+
+  } catch (error) {
+    showMessage("Не вдалося зберегти оцінку: " + error.message);
+
+    await loadJournal();
+
+  } finally {
+    if (select.isConnected) {
+      select.disabled = !isAdmin;
+    }
+  }
 }
 
-function openJournal(group, trigger) {
-  if (!PHASES[group]) return;
-  currentJournal = group;
-  showPage("journal", trigger);
-  document.querySelectorAll("#navigation button").forEach(button => {
-    button.classList.remove("active");
-  });
-}
+/* =========================================
+   11. ВІДОБРАЖЕННЯ ЖУРНАЛУ
+========================================= */
 
 function renderJournal() {
   const config = PHASES[currentJournal];
-  document.getElementById("journalTitle").textContent = config.title;
+
+  document.getElementById("journalTitle").textContent =
+    config.title;
 
   if (!data.students.length) {
     document.getElementById("journalTable").innerHTML =
@@ -887,18 +1477,19 @@ function renderJournal() {
     return;
   }
 
-  let headings = config.fields.map(field => {
-    const labels = {
-      oc: "Оц.",
-      kr: "К.Р.",
-      one: "Оцінка 1",
-      two: "Оцінка 2",
-      three: "Оцінка 3"
-    };
-    return "<th>" + labels[field] + "</th>";
-  }).join("");
+  const labels = {
+    oc: "Оц.",
+    kr: "К.Р.",
+    one: "Оцінка 1",
+    two: "Оцінка 2",
+    three: "Оцінка 3"
+  };
 
-  let rows = data.students.map((student, index) => {
+  const headings = config.fields.map(field =>
+    "<th>" + labels[field] + "</th>"
+  ).join("");
+
+  const rows = data.students.map((student, index) => {
     const grades = config.fields.map(field =>
       "<td>" + gradeSelect(
         student.id,
@@ -916,160 +1507,347 @@ function renderJournal() {
 
     return "<tr><td>" + (index + 1) + ". " +
       escapeHTML(student.lastName + " " + student.firstName) +
-      "</td>" + grades + '<td class="average">' + resultText(average) + "</td></tr>";
+      "</td>" + grades +
+      '<td class="average">' + resultText(average) +
+      "</td></tr>";
   }).join("");
 
   document.getElementById("journalTable").innerHTML =
-    "<table><thead><tr><th>Учень</th>" + headings +
-    "<th>С.Р.</th></tr></thead><tbody>" + rows + "</tbody></table>";
+    "<table><thead><tr><th>Учень</th>" +
+    headings +
+    "<th>С.Р.</th></tr></thead><tbody>" +
+    rows +
+    "</tbody></table>";
 }
 
 function renderStudents() {
   const container = document.getElementById("studentsList");
 
   if (!data.students.length) {
-    container.innerHTML = '<div class="empty">Поки що учнів немає.</div>';
+    container.innerHTML =
+      '<div class="empty">Поки що учнів немає.</div>';
     return;
   }
 
   container.innerHTML = data.students.map((student, index) => `
     <div class="student-row">
       <div>
-        <div class="student-name">${index + 1}. ${escapeHTML(student.lastName)} ${escapeHTML(student.firstName)}</div>
-        <div class="small">Вступ: ${formatDate(student.entry)} · Випуск: ${formatDate(student.exit)}</div>
+        <div class="student-name">
+          ${index + 1}. ${escapeHTML(student.lastName)}
+          ${escapeHTML(student.firstName)}
+        </div>
+
+        <div class="small">
+          Вступ: ${formatDate(student.entry)}
+          · Випуск: ${formatDate(student.exit)}
+        </div>
       </div>
-      <div class="actions" style="margin:0">
-        <button class="secondary" data-edit="${escapeHTML(student.id)}">Редагувати</button>
-        <button class="danger" data-delete="${escapeHTML(student.id)}">Видалити</button>
-      </div>
+
+      ${isAdmin ? `
+        <div class="actions" style="margin:0">
+          <button class="secondary"
+            data-edit="${escapeHTML(student.id)}">
+            Редагувати
+          </button>
+
+          <button class="danger"
+            data-delete="${escapeHTML(student.id)}">
+            Видалити
+          </button>
+        </div>
+      ` : ""}
     </div>
   `).join("");
 }
+
+/* =========================================
+   12. ЗАГАЛЬНА ОЦІНКА
+========================================= */
 
 function renderOverall() {
   const container = document.getElementById("overallTable");
 
   if (!data.students.length) {
-    container.innerHTML = '<div class="empty">Немає учнів для відображення.</div>';
+    container.innerHTML =
+      '<div class="empty">Немає учнів для відображення.</div>';
     return;
   }
 
   const rows = data.students.map((student, index) => `
     <tr>
-      <td>${index + 1}. ${escapeHTML(student.lastName)} ${escapeHTML(student.firstName)}</td>
+      <td>${index + 1}. ${escapeHTML(student.lastName)}
+        ${escapeHTML(student.firstName)}</td>
+
       <td>${resultText(phaseMean(student, "phase1"))}</td>
       <td>${resultText(phaseMean(student, "phase2"))}</td>
       <td>${resultText(phaseMean(student, "phase3"))}</td>
       <td>${resultText(examMean(student))}</td>
+
       <td class="average">${resultText(finalMean(student))}</td>
     </tr>
   `).join("");
 
   container.innerHTML = `
     <table>
-      <thead><tr>
-        <th>Учень</th><th>Фаза 1</th><th>Фаза 2</th>
-        <th>Фаза 3</th><th>Іспит</th><th>Загальна оцінка</th>
-      </tr></thead>
+      <thead>
+        <tr>
+          <th>Учень</th>
+          <th>Фаза 1</th>
+          <th>Фаза 2</th>
+          <th>Фаза 3</th>
+          <th>Іспит</th>
+          <th>Загальна оцінка</th>
+        </tr>
+      </thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table>
+  `;
 }
+
+/* =========================================
+   13. РЕЙТИНГ
+========================================= */
 
 function renderRating() {
   const container = document.getElementById("ratingTable");
 
   if (!data.students.length) {
-    container.innerHTML = '<div class="empty">Немає учнів для рейтингу.</div>';
+    container.innerHTML =
+      '<div class="empty">Немає учнів для рейтингу.</div>';
     return;
   }
 
   const sorted = [...data.students].sort((a, b) => {
     const av = finalMean(a);
     const bv = finalMean(b);
+
     if (av === null && bv === null) return 0;
     if (av === null) return 1;
     if (bv === null) return -1;
+
     return bv - av;
   });
 
   container.innerHTML = `
     <table>
-      <thead><tr><th>Місце</th><th>Учень</th><th>Середній бал</th></tr></thead>
+      <thead>
+        <tr>
+          <th>Місце</th>
+          <th>Учень</th>
+          <th>Середній бал</th>
+        </tr>
+      </thead>
+
       <tbody>
         ${sorted.map((student, index) => `
           <tr>
             <td>${finalMean(student) === null ? "—" : index + 1}</td>
-            <td>${escapeHTML(student.lastName)} ${escapeHTML(student.firstName)}</td>
+            <td>${escapeHTML(student.lastName)}
+              ${escapeHTML(student.firstName)}</td>
             <td class="average">${resultText(finalMean(student))}</td>
           </tr>
         `).join("")}
       </tbody>
-    </table>`;
+    </table>
+  `;
 }
 
+/* =========================================
+   14. ГОЛОВНА СТОРІНКА
+========================================= */
+
 function renderHome() {
-  document.getElementById("statStudents").textContent = data.students.length;
+  document.getElementById("statStudents").textContent =
+    data.students.length;
 
   const averages = data.students
     .map(finalMean)
     .filter(value => value !== null);
 
   const academyAverage = mean(averages);
+
   document.getElementById("statAverage").textContent =
-    academyAverage === null ? "—" : academyAverage.toFixed(2).replace(".", ",");
+    academyAverage === null
+      ? "—"
+      : academyAverage.toFixed(2).replace(".", ",");
 
   const today = new Date();
   today.setHours(23, 59, 59, 999);
+
   const graduated = data.students.filter(student => {
     const exit = student.exit;
-    if (!exit.day || !exit.month || !exit.year || !validDate(exit)) return false;
-    const exitDate = new Date(Number(exit.year), Number(exit.month) - 1, Number(exit.day));
+
+    if (!exit.day || !exit.month || !exit.year || !validDate(exit)) {
+      return false;
+    }
+
+    const exitDate = new Date(
+      Number(exit.year),
+      Number(exit.month) - 1,
+      Number(exit.day)
+    );
+
     return exitDate <= today;
   }).length;
 
-  document.getElementById("statGraduated").textContent = graduated;
+  document.getElementById("statGraduated").textContent =
+    graduated;
 }
 
 function renderAll() {
   renderHome();
 
-  if (document.getElementById("students").classList.contains("active")) renderStudents();
-  if (document.getElementById("journal").classList.contains("active")) renderJournal();
-  if (document.getElementById("overall").classList.contains("active")) renderOverall();
-  if (document.getElementById("rating").classList.contains("active")) renderRating();
+  if (document.getElementById("students").classList.contains("active")) {
+    renderStudents();
+  }
+
+  if (document.getElementById("journal").classList.contains("active")) {
+    renderJournal();
+  }
+
+  if (document.getElementById("overall").classList.contains("active")) {
+    renderOverall();
+  }
+
+  if (document.getElementById("rating").classList.contains("active")) {
+    renderRating();
+  }
 }
 
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, char => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  })[char]);
+/* =========================================
+   15. ПЕРЕМИКАННЯ ВКЛАДОК
+========================================= */
+
+function playTabBubbles(page, trigger) {
+  if (
+    !trigger ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) return;
+
+  const pageRect = page.getBoundingClientRect();
+  const triggerRect = trigger.getBoundingClientRect();
+
+  const x = triggerRect.left + triggerRect.width / 2 - pageRect.left;
+  const y = triggerRect.top + triggerRect.height / 2 - pageRect.top;
+
+  const farthestX = Math.max(
+    Math.abs(x),
+    Math.abs(pageRect.width - x)
+  );
+
+  const farthestY = Math.max(
+    Math.abs(y),
+    Math.abs(pageRect.height - y)
+  );
+
+  const radius = Math.ceil(Math.hypot(farthestX, farthestY) + 24);
+
+  page.style.setProperty("--bubble-x", x + "px");
+  page.style.setProperty("--bubble-y", y + "px");
+  page.style.setProperty("--bubble-radius", radius + "px");
+
+  page.classList.add("bubble-opening");
+
+  window.setTimeout(() => {
+    page.classList.remove("bubble-opening");
+    page.style.removeProperty("--bubble-x");
+    page.style.removeProperty("--bubble-y");
+    page.style.removeProperty("--bubble-radius");
+  }, 760);
 }
 
-/* Обробники подій */
+function showPage(pageId, trigger) {
+  const targetPage = document.getElementById(pageId);
+
+  if (!targetPage) return;
+
+  const changedPage = !targetPage.classList.contains("active");
+
+  document.querySelectorAll(".page").forEach(page => {
+    page.classList.toggle("active", page === targetPage);
+  });
+
+  document.querySelectorAll("#navigation button").forEach(button => {
+    button.classList.toggle(
+      "active",
+      button.dataset.page === pageId
+    );
+  });
+
+  renderAll();
+
+  if (changedPage) {
+    playTabBubbles(targetPage, trigger);
+  }
+}
+
+function openJournal(group, trigger) {
+  if (!PHASES[group]) return;
+
+  currentJournal = group;
+
+  showPage("journal", trigger);
+
+  document.querySelectorAll("#navigation button").forEach(button => {
+    button.classList.remove("active");
+  });
+}
+
+/* =========================================
+   16. ДАТИ
+========================================= */
+
+function setupDates() {
+  ["entryDay", "exitDay"].forEach(id => {
+    const select = document.getElementById(id);
+
+    select.innerHTML = '<option value="">День</option>';
+
+    for (let day = 1; day <= 31; day++) {
+      select.add(new Option(String(day), String(day)));
+    }
+  });
+
+  ["entryMonth", "exitMonth"].forEach(id => {
+    const select = document.getElementById(id);
+
+    select.innerHTML = '<option value="">Місяць</option>';
+
+    MONTHS.forEach((month, index) => {
+      select.add(new Option(month, String(index + 1)));
+    });
+  });
+}
+
+/* =========================================
+   17. ПОДІЇ
+========================================= */
+
 document.getElementById("navigation").addEventListener("click", event => {
   const button = event.target.closest("button[data-page]");
+
   if (!button) return;
+
   showPage(button.dataset.page, button);
 });
 
 document.addEventListener("click", event => {
   const journalButton = event.target.closest("[data-open-journal]");
+
   if (journalButton) {
     openJournal(journalButton.dataset.openJournal, journalButton);
     return;
   }
 
   const editButton = event.target.closest("[data-edit]");
+
   if (editButton) {
     editStudent(editButton.dataset.edit);
     return;
   }
 
   const deleteButton = event.target.closest("[data-delete]");
+
   if (deleteButton) {
     deleteStudent(deleteButton.dataset.delete);
   }
@@ -1081,33 +1859,102 @@ document.addEventListener("change", event => {
   }
 });
 
-document.getElementById("studentForm").addEventListener("submit", addStudent);
-document.getElementById("cancelEdit").addEventListener("click", resetStudentForm);
+document.getElementById("studentForm")
+  .addEventListener("submit", addStudent);
 
-document.getElementById("backToSubjects").addEventListener("click", event => {
-  showPage("subjects", event.currentTarget);
-});
+document.getElementById("cancelEdit")
+  .addEventListener("click", resetStudentForm);
 
-/* Запуск журналу */
-setupDates();
-renderAll();// ЗАПУСК ЗАСТАВКИ
-const introScreen = document.getElementById("introScreen");
+document.getElementById("backToSubjects")
+  .addEventListener("click", event => {
+    showPage("subjects", event.currentTarget);
+  });
 
-if (introScreen) {
-  const pageContent = document.querySelectorAll("header, nav, main, footer");
-  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+/* =========================================
+   18. ЗАСТАВКА
+========================================= */
+
+function startIntro() {
+  const introScreen = document.getElementById("introScreen");
+
+  if (!introScreen) return;
+
+  const pageContent = document.querySelectorAll(
+    "header, nav, main, footer"
+  );
+
+  const prefersReducedMotion =
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   if (prefersReducedMotion) {
     introScreen.remove();
-  } else {
-    pageContent.forEach(element => { element.inert = true; });
-    setTimeout(() => introScreen.classList.add("introHide"), 3200);
-    setTimeout(() => {
-      pageContent.forEach(element => { element.inert = false; });
-      introScreen.remove();
-    }, 4200);
+    return;
+  }
+
+  pageContent.forEach(element => {
+    element.inert = true;
+  });
+
+  setTimeout(() => {
+    introScreen.classList.add("introHide");
+  }, 3200);
+
+  setTimeout(() => {
+    pageContent.forEach(element => {
+      element.inert = false;
+    });
+
+    introScreen.remove();
+  }, 4200);
+}
+
+/* =========================================
+   19. ЗАПУСК ПРОГРАМИ
+========================================= */
+
+async function startApplication() {
+  try {
+    setupDates();
+
+    createAdminInterface();
+
+    await loadSubjects();
+
+    await checkSession();
+
+    await loadJournal();
+
+    updateAdminInterface();
+
+    if (isAdmin) {
+      await migrateLegacyData();
+    }
+
+    startIntro();
+
+    loading = false;
+
+    console.log("АКАДЕМІЯ ГУНП: журнал успішно запущено.");
+
+  } catch (error) {
+    loading = false;
+
+    console.error("Помилка запуску журналу:", error);
+
+    showMessage(
+      "Не вдалося завантажити журнал із Supabase.\n\n" +
+      error.message +
+      "\n\nДані не були видалені. Перевірте підключення та налаштування."
+    );
   }
 }
+
+supabase.auth.onAuthStateChange((event, session) => {
+  if (event === "SIGNED_OUT") {
+    isAdmin = false;
+    updateAdminInterface();
+  }
+});
+
+startApplication();
 </script>
-</body>
-</html>
