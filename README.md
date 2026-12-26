@@ -585,7 +585,7 @@ function escapeHTML(value) {
 }
 
 function validGrade(value) {
-  return ["1", "2", "3", "4", "5"].includes(String(value));
+  return ["1", "2", "3", "4", "5"_,__"н"].includes(String(value));
 }
 
 function blankStudent() {
